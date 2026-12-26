@@ -272,6 +272,12 @@ class Narrator:
     def on_risk_rejected(self, e):
         self.say(f"⛔ {self.label_from_message(e.get('msg_id'))}non aperto: {e.get('reason')}")
 
+    # Segnale nella fascia oraria senza nuovi ingressi (dal 26/12, NO_ENTRY_HOURS)
+    def on_entry_blocked(self, e):
+        start, end = e.get("hours") or (0, 0)
+        self.say(f"🌙 {self.label_from_message(e.get('msg_id'))}non aperto: nessun nuovo ingresso "
+                 f"tra le {start:02d}:00 e le {end:02d}:00")
+
     def on_sl_ignored(self, e):
         trade = self.trades.get(e.get("ticket_id"))
         prefix = self.tag(trade) if trade else self.label_from_message(e.get("msg_id"))

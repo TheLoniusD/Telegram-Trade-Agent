@@ -50,8 +50,10 @@ def main():
     a, b = labels.index(args.base), labels.index(args.variante)
     diffs, by_day = [], defaultdict(float)
     for r in rows:
-        if len(r["cells"]) != len(labels) or r["cells"][a] is None or r["cells"][b] is None:
+        if len(r["cells"]) != len(labels) or (r["cells"][a] is None and r["cells"][b] is None):
             continue
+        # "—" = segnale non aperto da quella strategia (fascia oraria, segnale unito): vale 0
+        r["cells"] = [c if c is not None else 0.0 for c in r["cells"]]
         d = round(r["cells"][b] - r["cells"][a], 1)
         diffs.append((r, d))
         by_day[r["day"]] += d

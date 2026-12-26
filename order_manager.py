@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Optional
 
-from logger_config import setup_logger
+from logger_config import setup_logger, to_local
 
 logger = setup_logger(__name__)
 
@@ -94,6 +94,35 @@ PROVISIONAL_TP_DISTANCES = [float(x) for x in os.getenv("PROVISIONAL_TP", "10,20
 MAX_SL_DISTANCE = float(os.getenv("MAX_SL_DISTANCE", "20"))
 
 
+def parse_hours(text: str) -> Optional[tuple]:
+    """"3-6" -> (3, 6); vuoto o "0" -> None (nessuna fascia)."""
+    text = (text or "").strip()
+    if text in ("", "0"):
+        return None
+    start, end = (int(x) for x in text.split("-"))
+    return start, end
+
+
+# Fascia oraria senza nuovi ingressi (ora italiana, inizio compreso e fine
+# esclusa), dal 26/12: nel rigioco 24/09–24/12 i 107 segnali tra le 03:00 e le
+# 06:00 perdono 1.556 $, in tutti e quattro i mesi, e senza gestione vanno allo
+# stop pieno nel 63% dei casi contro il 48% delle altre ore. Conta l'ora in cui
+# il trader ha scritto il messaggio. Le operazioni già aperte si gestiscono come
+# sempre. "0" = nessuna fascia. Stessa regola nel rigioco (prezzi.py).
+NO_ENTRY_HOURS = parse_hours(os.getenv("NO_ENTRY_HOURS", "3-6"))
+SKIPPED_KEEP_SECONDS = 24 * 3600   # per quanto si ricordano i segnali non aperti
+SKIPPED = "SKIPPED"
+
+
+def in_no_entry_hours(timestamp: float, hours: Optional[tuple]) -> bool:
+    """L'istante (Unix) cade nella fascia oraria senza nuovi ingressi?"""
+    if hours is None:
+        return False
+    start, end = hours
+    hour = to_local(timestamp).hour
+    return start <= hour < end if start <= end else (hour >= start or hour < end)
+
+
 def signal_price(direction: str, entry_min, entry_max):
     """Prezzo del segnale = bordo della zona da cui parte il trader (il più alto per un BUY), o None."""
     bounds = [p for p in (entry_min, entry_max) if p is not None]
@@ -141,6 +170,10 @@ class OrderManager:
         # Messaggi "segnale completo" che hanno completato (o ritrovato già
         # chiuso) un segnale rapido: non apriranno mai un'operazione
         self.completed_msgs = []
+        # Segnali non aperti per la fascia oraria (NO_ENTRY_HOURS), fuori dalle
+        # operazioni vive: servono a riconoscere le modifiche e i comandi che li
+        # riguardano, che non devono riaprirli né finire su un'altra operazione
+        self.skipped_signals: Dict[int, dict] = {}
 
         # Carica automaticamente lo stato esistente all'avvio
         self.load_state_from_file()
@@ -188,11 +221,16 @@ class OrderManager:
         """
         self._archive_terminal_trades()
 
+        now = time.time()
+        self.skipped_signals = {k: t for k, t in self.skipped_signals.items()
+                                if now - (t.get("created_at") or 0) <= SKIPPED_KEEP_SECONDS}
+
         target_path = filepath or self.storage_path
         state_payload = {
             "latest_msg_id": self.latest_msg_id,
             "active_trades": self.active_trades,
             "completed_msgs": self.completed_msgs[-200:],
+            "skipped_signals": self.skipped_signals,
         }
 
         with open(target_path, "w", encoding="utf-8") as f:
@@ -217,6 +255,7 @@ class OrderManager:
                 self.active_trades = {int(k): v for k, v in data.get("active_trades", {}).items()}
                 self.latest_msg_id = data.get("latest_msg_id")
                 self.completed_msgs = data.get("completed_msgs", [])
+                self.skipped_signals = {int(k): v for k, v in data.get("skipped_signals", {}).items()}
                 
             logger.info(f"📂 Stato memoria caricato da: {target_path} ({len(self.active_trades)} trade attivi)")
             return True
@@ -368,7 +407,8 @@ class OrderManager:
         """
         Operazione da cui un re-entry eredita i valori: la più recente con la
         stessa direzione (e simbolo, se indicato), prima fra quelle ancora in
-        memoria, poi nello storico di oggi e di ieri se chiusa da poco.
+        memoria, poi nello storico di oggi e di ieri se chiusa da poco. Vale anche
+        un segnale non aperto per la fascia oraria: "again" parla di quello.
         """
         def matches(trade):
             ticket = first_ticket(trade)
@@ -376,13 +416,17 @@ class OrderManager:
                     and (symbol is None or ticket.get("symbol") == symbol))
 
         live = [t for t in self.active_trades.values() if t.get("status") in CLOSABLE_STATUSES and matches(t)]
-        if live:
-            return max(live, key=lambda t: t.get("created_at") or 0)
-
         now = time.time()
+        skipped = [t for t in self.skipped_signals.values() if matches(t)
+                   and now - (t.get("created_at") or 0) <= REENTRY_PARENT_MAX_AGE_SECONDS]
+        if live:
+            latest = max(live + skipped, key=lambda t: t.get("created_at") or 0)
+            if latest.get("status") != SKIPPED:
+                return latest
+
         archived = [t for t in self._recent_archive() if t.get("status") == "CLOSED" and matches(t)
                     and now - (t.get("created_at") or 0) <= REENTRY_PARENT_MAX_AGE_SECONDS]
-        return max(archived, key=lambda t: t.get("created_at") or 0) if archived else None
+        return max(archived + skipped, key=lambda t: t.get("created_at") or 0) if archived or skipped else None
 
 
     def _was_closed(self, msg_id: int) -> bool:
@@ -393,6 +437,18 @@ class OrderManager:
         if trade:
             return trade.get("status") == "CLOSED"
         return any(t.get("msg_id") == msg_id and t.get("status") == "CLOSED" for t in self._recent_archive())
+
+
+    def _skipped_signal(self, msg_id: Optional[int]) -> Optional[dict]:
+        """Segnale non aperto per la fascia oraria scritto (o completato) dal messaggio msg_id."""
+        return next((t for key, t in self.skipped_signals.items()
+                     if msg_id is not None and (msg_id == key or msg_id in t.get("linked_msg_ids", []))), None)
+
+
+    def _skipped_quick_for(self, data: dict) -> Optional[dict]:
+        """Il segnale rapido non aperto che un segnale completo come messaggio nuovo sta completando."""
+        found = [t for t in self.skipped_signals.values() if self._completes(t, data)]
+        return max(found, key=lambda t: t.get("created_at") or 0) if found else None
 
 
     def _linked_trade(self, msg_id: int) -> Optional[dict]:
@@ -407,24 +463,25 @@ class OrderManager:
         ancora senza SL e TP del trader. Anche già chiuso (stop o TP nel
         frattempo): in quel caso non va riaperto.
         """
-        if data.get("entry_min") is None or not (data.get("stop_loss") is not None or data.get("take_profit")):
-            return None
-        direction = data.get("direction")
-        price = signal_price(direction, data.get("entry_min"), data.get("entry_max"))
-        now = time.time()
-
-        def matches(trade):
-            if not trade.get("quick") or first_ticket(trade).get("direction") != direction:
-                return False
-            quick_price = signal_price(direction, trade.get("entry_min"), trade.get("entry_max"))
-            return (quick_price is not None and abs(quick_price - price) <= COMPLETION_PRICE_TOLERANCE
-                    and now - (trade.get("created_at") or 0) <= COMPLETION_SECONDS)
-
         found = [t for t in self.active_trades.values()
-                 if t.get("status") in CLOSABLE_STATUSES + (WAITING_MT5,) and matches(t)]
+                 if t.get("status") in CLOSABLE_STATUSES + (WAITING_MT5,) and self._completes(t, data)]
         if not found:
-            found = [t for t in self._recent_archive() if t.get("status") == "CLOSED" and matches(t)]
+            found = [t for t in self._recent_archive() if t.get("status") == "CLOSED" and self._completes(t, data)]
         return max(found, key=lambda t: t.get("created_at") or 0) if found else None
+
+
+    @staticmethod
+    def _completes(trade: dict, data: dict) -> bool:
+        """Il segnale completo 'data' completa il segnale rapido 'trade'? (vedi COMPLETION_SECONDS)"""
+        if data.get("entry_min") is None or not (data.get("stop_loss") is not None or data.get("take_profit")):
+            return False
+        direction = data.get("direction")
+        if not trade.get("quick") or first_ticket(trade).get("direction") != direction:
+            return False
+        price = signal_price(direction, data.get("entry_min"), data.get("entry_max"))
+        quick_price = signal_price(direction, trade.get("entry_min"), trade.get("entry_max"))
+        return (quick_price is not None and abs(quick_price - price) <= COMPLETION_PRICE_TOLERANCE
+                and time.time() - (trade.get("created_at") or 0) <= COMPLETION_SECONDS)
 
 
     def _get_trades_by_group(self, target_msg_id: int) -> list[dict]:
@@ -470,6 +527,17 @@ class OrderManager:
             self.save_state_to_file()
             return {"action": "WAIT_CANCELLED", "trade": trade, "reason": reason}
 
+        sl_ignored = self._store_levels(trade, data)
+        self.save_state_to_file()
+        return {"action": "WAITING", "trade": trade, "sl_ignored": sl_ignored,
+                "reason": "ingresso in attesa di MT5: livelli aggiornati, si useranno al nuovo tentativo"}
+
+    @staticmethod
+    def _store_levels(trade: dict, data: dict) -> Optional[dict]:
+        """
+        Zona, SL e TP del messaggio nella memoria di un'operazione senza ordini su
+        MT5. Ritorna lo SL scartato perché scritto male (vedi MAX_SL_DISTANCE), o None.
+        """
         direction = first_ticket(trade).get("direction")
         new_min, new_max = data.get("entry_min"), data.get("entry_max")
         new_sl, new_tps = data.get("stop_loss"), data.get("take_profit")
@@ -492,9 +560,37 @@ class OrderManager:
                 index = ticket_tp_index(tp_key, tp_config)
                 if index < len(new_tps):
                     tp_config["take_profit"] = new_tps[index]
-        self.save_state_to_file()
-        return {"action": "WAITING", "trade": trade, "sl_ignored": sl_ignored,
-                "reason": "ingresso in attesa di MT5: livelli aggiornati, si useranno al nuovo tentativo"}
+        return sl_ignored
+
+    def _on_skipped_signal(self, skipped: dict, msg_id: int, intent: str, data: dict) -> dict:
+        """
+        Messaggio su un segnale non aperto per la fascia oraria: niente da fare su
+        MT5. Zona, SL e TP restano in memoria, per un re-entry fuori dalla fascia.
+        Un Trade Active su più righe parla anche delle altre operazioni aperte.
+        """
+        if self._skipped_signal(msg_id) is skipped:
+            if data.get("stop_loss") is not None or data.get("take_profit"):
+                skipped["quick"] = False
+            self._store_levels(skipped, data)
+            self.save_state_to_file()
+        elif intent == "UPDATE_SIGNAL":
+            details = data.get("update_details") or {}
+            percentage = details.get("close_percentage")
+            pips = [p for p in (data.get("running_pips") or []) if p]
+            if details.get("move_sl_to_be") and len(pips) > 1 and not (percentage is not None and 0 < percentage < 100):
+                be_candidates = self._other_be_candidates(first_ticket(skipped).get("direction"), [])
+                if be_candidates:
+                    return {"action": "UPDATE", "trades": [], "be_candidates": be_candidates}
+        return {"action": "IGNORE", "reason": "riguarda un segnale non aperto per la fascia oraria senza nuovi ingressi"}
+
+    def _other_be_candidates(self, direction: Optional[str], chain: list) -> list:
+        """Ticket da mettere a pareggio delle altre operazioni aperte nella stessa direzione."""
+        chain_ids = {id(t) for t in chain}
+        return [{"trade": other, "ticket": tp_config} for other in self.active_trades.values()
+                if id(other) not in chain_ids and other.get("status") == "ACTIVE"
+                and first_ticket(other).get("direction") == direction
+                for tp_config in other.get("tickets", {}).values()
+                if tp_config.get("mt5_ticket") and not tp_config.get("be_active") and not tp_config.get("closed")]
 
     def _explicit_target(self, msg_id: int, reply_to: Optional[int]) -> Optional[int]:
         """
@@ -561,14 +657,32 @@ class OrderManager:
 
 
     def handle_agent_output(self, msg_id: int, reply_to: Optional[int], ai_output: dict, is_edit: bool = False,
-                            in_loss=None) -> Optional[dict]:
+                            in_loss=None, signal_time: Optional[float] = None) -> Optional[dict]:
         """
+        signal_time: quando il trader ha scritto il messaggio (per una modifica,
+        l'invio originale); decide se un segnale cade in NO_ENTRY_HOURS.
         in_loss(trade) -> bool: True se l'operazione è in perdita (solo posizioni
         aperte in perdita, o nessuna posizione aperta). Serve al cut loss, che
         chiude solo un'operazione in perdita (vedi cut_loss_now).
         """
         intent = ai_output.get("intent")
         data = ai_output.get("data", {})
+
+        # Messaggio che riguarda un segnale non aperto per la fascia oraria: una sua
+        # modifica (o il messaggio che lo completa), o un comando in risposta a lui.
+        # Mai al recupero né all'ultima operazione aperta. Se un suo re-entry è
+        # aperto, _explicit_target lo trova e il messaggio vale per quello.
+        if intent in ("NEW_SIGNAL", "UPDATE_SIGNAL", "CLOSE_SIGNAL"):
+            skipped = self._skipped_signal(msg_id)
+            if skipped is None and intent != "NEW_SIGNAL":
+                skipped = self._skipped_signal(reply_to)
+            if skipped is None and intent == "NEW_SIGNAL" and self._linked_trade(msg_id) is None \
+                    and self._quick_signal_for(data) is None:
+                skipped = self._skipped_quick_for(data)
+                if skipped is not None:
+                    skipped.setdefault("linked_msg_ids", []).append(msg_id)
+            if skipped is not None and (intent == "NEW_SIGNAL" or self._explicit_target(msg_id, reply_to) is None):
+                return self._on_skipped_signal(skipped, msg_id, intent, data)
 
         # Modifica di un segnale che il bot non ha mai aperto: il 29/09 alle 09:12
         # il "Gold sell 4144" (msg 58185) è arrivato mentre il bot si riavviava e
@@ -652,7 +766,7 @@ class OrderManager:
             # one more time" (re-entry l'08/10) è arrivato come ingresso a mercato
             # 63 secondi dopo "Gold sell 4192" e ha aperto altre 2 posizioni.
             if (market_parent and not market_parent.get("reentry")
-                    and market_parent.get("status") in CLOSABLE_STATUSES):
+                    and market_parent.get("status") in CLOSABLE_STATUSES + (SKIPPED,)):
                 age = time.time() - (market_parent.get("created_at") or 0)
                 if age <= REENTRY_CAPTION_SECONDS:
                     price = signal_price(data.get("direction"), market_parent.get("entry_min"), market_parent.get("entry_max"))
@@ -739,8 +853,18 @@ class OrderManager:
                 "tickets": tickets
             }
 
-            self.active_trades[msg_id] = trade_record
+            # L'ultimo segnale del trader è questo anche se non si apre: un comando
+            # senza risposta parla di lui, non dell'operazione precedente.
             self.latest_msg_id = msg_id
+            if in_no_entry_hours(signal_time if signal_time is not None else time.time(), NO_ENTRY_HOURS):
+                trade_record["status"] = SKIPPED
+                self.skipped_signals[msg_id] = trade_record
+                self.save_state_to_file()
+                return {"action": "BLOCKED", "reason": "fascia oraria senza nuovi ingressi",
+                        "blocked": {"ticket_id": ticket_id, "direction": direction, "entry_min": entry_min,
+                                    "reentry": is_reentry, "hours": list(NO_ENTRY_HOURS or ())}}
+
+            self.active_trades[msg_id] = trade_record
 
             self.save_state_to_file()
             return {"action": "OPEN", "trade": trade_record, "sl_ignored": sl_ignored}
@@ -873,14 +997,7 @@ class OrderManager:
             # chiusura: non sappiamo con certezza quale riga sia di quale).
             if trade_active and len(running_pips) > 1 and trades_to_update:
                 direction = first_ticket(trades_to_update[0]).get("direction")
-                chain_ids = {id(t) for t in trades_to_update}
-                for other in self.active_trades.values():
-                    if (id(other) in chain_ids or other.get("status") != "ACTIVE"
-                            or first_ticket(other).get("direction") != direction):
-                        continue
-                    for tp_config in other.get("tickets", {}).values():
-                        if tp_config.get("mt5_ticket") and not tp_config.get("be_active") and not tp_config.get("closed"):
-                            be_candidates.append({"trade": other, "ticket": tp_config})
+                be_candidates += self._other_be_candidates(direction, trades_to_update)
 
             if updated_trades or be_candidates or partial_close or trade_active or layer_closes:
                 self.save_state_to_file()
