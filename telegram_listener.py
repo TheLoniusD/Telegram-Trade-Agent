@@ -1087,6 +1087,8 @@ def handle_message(event, is_edit: bool):
         logger.warning(f"⚠️ SL {manager_result['sl_ignored']['stop_loss']} a {manager_result['sl_ignored']['distance']} $ "
                        f"dal prezzo del segnale: probabile errore di battitura, non applicato.")
         journal.record("SL_IGNORED", **manager_result["sl_ignored"])
+    if manager_result and manager_result.get("completes"):
+        journal.record("SIGNAL_COMPLETED", trade_msg_id=manager_result["completes"])
     if manager_result:
         journal.record("DECISION", action=manager_result.get("action"), reason=manager_result.get("reason"))
     else:

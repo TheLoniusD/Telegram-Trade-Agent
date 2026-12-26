@@ -325,6 +325,8 @@ MAX_SL_DISTANCE = 20.0       # come order_manager: SL più lontano dal segnale =
 STOPS_DISTANCE = 0.1         # distanza minima dal prezzo per spostare uno stop
 REENTRY_PARENT_SECONDS = 3600
 REENTRY_CAPTION_SECONDS = 300   # come il bot: "again" subito dopo un segnale è lo stesso setup
+COMPLETION_SECONDS = 300        # come il bot: il segnale completo come messaggio nuovo completa il rapido
+COMPLETION_PRICE_TOLERANCE = 2.0
 PARTIAL_CLOSE_REPEAT_SECONDS = 15 * 60  # come il bot: un secondo "close half" vicino è lo stesso comando
 COMMAND_LINK_SECONDS = 6 * 3600
 
@@ -363,6 +365,7 @@ BASE_RULES = dict(
     expiry=30 * 60,            # ordini limite non eseguiti cancellati dopo
     entry_at_message=False,    # segnale rapido eseguito all'arrivo del messaggio, senza aspettare l'agente
     cut_loss=True,             # "cut lose … now" chiude l'operazione in perdita (dal 24/11)
+    merge_full=True,           # segnale completo come messaggio nuovo: completa il rapido (dal 26/12)
 )
 
 # nome: (sigla per il dettaglio, regole diverse da quelle attuali)
@@ -392,6 +395,8 @@ STRATEGIES = {
     "mai BE":                     ("mai BE", dict(be="none", ta_close=0, protect=())),
     # 12/10, 28/10, 05/11, 19/11: "cut lose … now" ignorato o letto come "chiudi il N%" in perdita
     "senza cut loss (fino al 24/11)": ("no cut", dict(cut_loss=False)),
+    # 21–24/12: segnale completo come messaggio nuovo, aperto come seconda operazione
+    "segnale completo separato (fino al 26/12)": ("doppio", dict(merge_full=False)),
 }
 
 
@@ -466,7 +471,26 @@ def levels_at(signal: dict, t: float, max_sl=MAX_SL_DISTANCE) -> dict:
     return merged
 
 
-def extract_signals(events: list) -> list:
+def _completed_by(signals: list, levels, buy: bool, t: float):
+    """Il segnale rapido che un segnale completo (messaggio nuovo) sta completando, o None."""
+    if not levels or levels["entry_min"] is None or (levels["sl"] is None and not levels["tps"]):
+        return None
+
+    def price(lv):
+        bounds = [p for p in (lv["entry_min"], lv["entry_max"]) if p is not None]
+        return (max(bounds) if buy else min(bounds)) if bounds else None
+
+    for signal in reversed(signals):
+        first = signal["versions"][0][1]
+        if (signal["buy"] == buy and signal["parent"] is None and not signal.get("completed")
+                and t - signal["t"] <= COMPLETION_SECONDS and first["entry_min"] is not None
+                and first["sl"] is None and not first["tps"]
+                and abs(price(first) - price(levels)) <= COMPLETION_PRICE_TOLERANCE):
+            return signal
+    return None
+
+
+def extract_signals(events: list, merge_full: bool = True) -> list:
     """
     I segnali del trader con le loro modifiche e i comandi successivi, dalla
     classificazione dell'agente (evento CLASSIFIED, presente in tutti i diari).
@@ -507,6 +531,13 @@ def extract_signals(events: list) -> list:
             intent = "NEW_SIGNAL"
 
         if intent == "NEW_SIGNAL" and direction in ("BUY", "SELL"):
+            quick = _completed_by(signals, levels, direction == "BUY", t) if merge_full else None
+            if quick is not None:
+                # Stesso segnale: le risposte a questo messaggio valgono per il rapido
+                quick["completed"] = True
+                quick["versions"].append((t, levels))
+                by_id[msg_id] = quick
+                continue
             # t = classificazione (quando il bot ha agito), t_msg = arrivo del messaggio
             signal = {"id": msg_id, "t": t, "buy": direction == "BUY", "versions": [], "events": [],
                       "label": text.split("\n")[0][:24], "parent": None,
@@ -994,7 +1025,7 @@ def main_rigioco(argv: list) -> None:
           f"vita massima {args.ore:g} ore · orologio del broker {describe_offsets(offsets)}")
     print("Regole attuali: 2 ticket (1% ciascuno), ingresso al bordo della zona, TP provvisori 10/20 $, "
           "Trade Active incassa 1 ticket, pareggio +1 $ (se rifiutato +0,5 $), protezione 1/4-1/2-3/4, "
-          "SL a più di 20 $ dal segnale scartato\n")
+          "SL a più di 20 $ dal segnale scartato, segnale completo come messaggio nuovo unito al rapido\n")
 
     totals = {n: {"days": {}, "wins": [], "losses": [], "stops": 0, "signals": 0} for n in names}
     real, tick_stats = {}, {}
@@ -1004,7 +1035,10 @@ def main_rigioco(argv: list) -> None:
     no_signals = []
     for day in days:
         events = events_by_day[day]
-        signals = extract_signals(events)
+        # La lista separata contiene tutti i segnali; con le regole attuali il
+        # completo arrivato come messaggio nuovo non è un segnale a sé ("—")
+        signals = extract_signals(events, merge_full=False)
+        merged = {s["id"]: s for s in extract_signals(events)}
         if not signals:
             no_signals.append(f"{day[8:10]}/{day[5:7]} ({len(events)} eventi)" if events else
                               f"{day[8:10]}/{day[5:7]} (nessun diario)")
@@ -1018,7 +1052,7 @@ def main_rigioco(argv: list) -> None:
             skipped.append((day, str(e)))
             continue
         real[day] = real_result(events)
-        windows = [] if args.senza_tick else tick_windows(signals)
+        windows = [] if args.senza_tick else tick_windows(signals + list(merged.values()))
         windows_ticks = [((a, b), download_ticks(mt5, a, b, offset)) for a, b in windows]
         tick_stats[day] = (sum(1 for _, ticks in windows_ticks if ticks), len(windows_ticks))
         points = build_timeline(bars, windows_ticks)
@@ -1027,7 +1061,9 @@ def main_rigioco(argv: list) -> None:
         for signal in signals:
             row = []
             for name in names:
-                outcome = simulate_signal(signal, points, rules[name], args.rischio, args.ore)
+                variant = merged.get(signal["id"]) if rules[name]["merge_full"] else signal
+                outcome = (simulate_signal(variant, points, rules[name], args.rischio, args.ore)
+                           if variant is not None else {"result": 0.0, "started": False, "full_stop": 0})
                 tot = totals[name]
                 tot["days"][day] = tot["days"].get(day, 0.0) + outcome["result"]
                 if outcome["started"]:
