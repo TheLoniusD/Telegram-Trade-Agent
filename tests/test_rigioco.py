@@ -60,15 +60,15 @@ check(kinds == ["HALF", "BE"], "la seconda chiusura parziale è ignorata, il par
 
 scenario("Ticket in perdita a \"close half and BE\": stop di protezione, non posizioni lasciate al TP")
 # SELL a mercato a 4.128,20; al comando il prezzo è a 4.129,50 (in perdita: niente chiusura,
-# pareggio rifiutato, protezione a 1/4 = 4.130,65); poi sale a 4.131 e scende fino a 4.105.
+# pareggio rifiutato, protezione a 3/4 = 4.135,55); poi sale a 4.136 e scende fino a 4.105.
 SPREAD = 0.2
-prezzi_tick = [(1, 4128.2), (2400, 4129.5), (2405, 4131.0), (3000, 4115.0), (3600, 4105.0)]
+prezzi_tick = [(1, 4128.2), (2400, 4129.5), (2405, 4136.0), (3000, 4115.0), (3600, 4105.0)]
 points = [(T0 + s, 0, p, p, p, p, SPREAD) for s, p in prezzi_tick]
 signal = prezzi.extract_signals(diario(SEGNALE, META_E_PAREGGIO))[0]
 esito = prezzi.simulate_signal(signal, points, dict(prezzi.BASE_RULES), risk=140.0, hours=8)
 reasons = sorted(x["reason"] for x in esito["tickets"].values())
 check(reasons == ["protezione", "protezione"], "e1 ed e2 chiusi dallo stop di protezione", reasons)
-check(vicino(esito["result"], -35.0, 0.5), "risultato −35 $ (1/4 del rischio), non i due TP",
+check(vicino(esito["result"], -105.0, 0.5), "risultato −105 $ (3/4 del rischio), non i due TP",
       round(esito["result"], 2))
 
 scenario("Segnale completo come messaggio nuovo (dal 21/12): un solo segnale, le risposte valgono per lui")

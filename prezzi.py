@@ -9,7 +9,7 @@ bordo della zona del segnale (il prezzo da cui parte il trader):
   - se dopo lo SL il prezzo è poi arrivato al TP1 (lo stop preso "per poco");
   - dopo la richiesta di pareggio (Trade Active / BE), quanto è tornato contro
     rispetto all'ingresso prima del TP1: è la misura per il primo gradino dello
-    stop di protezione (oggi ¼ della distanza dallo SL, 2,5 $ su 10 $).
+    stop di protezione (oggi ¾ della distanza dallo SL, 7,5 $ su 10 $).
 In fondo, per alcuni margini sullo SL (--margini), quante operazioni chiuse a
 stop pieno sarebbero sopravvissute e avrebbero poi raggiunto il TP1.
 
@@ -359,7 +359,7 @@ BASE_RULES = dict(
     be_fallback=0.5,           # pareggio rifiutato: prima della protezione prova ingresso ± questo (0 = no)
     be_risk=None,              # invece del pareggio: stop a questa frazione della distanza dallo SL
     be_min=0.0,                # pareggio solo con almeno questo guadagno (altrimenti si aspetta)
-    protect=(0.25, 0.5, 0.75), # gradini dello stop di protezione se il pareggio non è possibile
+    protect=(0.75,),           # gradini dello stop di protezione se il pareggio non è possibile (dal 26/12)
     sl_margin=0.0,             # margine oltre lo SL del trader
     max_sl=MAX_SL_DISTANCE,    # SL più lontano dal prezzo del segnale: errore di battitura, non vale (dal 27/10)
     expiry=30 * 60,            # ordini limite non eseguiti cancellati dopo
@@ -374,7 +374,7 @@ STRATEGIES = {
     "4 ticket (fino al 06/10)":   ("4 ticket", dict(tickets=4)),
     "senza protezione":           ("no prot", dict(protect=())),
     "protezione da 1/2":          ("prot 1/2", dict(protect=(0.5, 0.75))),
-    "protezione solo 3/4":        ("prot 3/4", dict(protect=(0.75,))),
+    "protezione 1/4-1/2-3/4 (fino al 26/12)": ("prot 1/4", dict(protect=(0.25, 0.5, 0.75))),
     "TA senza incasso":           ("TA no", dict(ta_close=0)),
     "TA incasso da +1 $":         ("TA +1$", dict(ta_min_gain=1.0)),
     "BE +0,5 $ (fino all'11/10)":  ("BE +.5$", dict(be_offset=0.5)),
@@ -1024,7 +1024,7 @@ def main_rigioco(argv: list) -> None:
     print(f"Rigioco dal {days[0]} al {days[-1]} · rischio {args.rischio:g} $ per segnale · "
           f"vita massima {args.ore:g} ore · orologio del broker {describe_offsets(offsets)}")
     print("Regole attuali: 2 ticket (1% ciascuno), ingresso al bordo della zona, TP provvisori 10/20 $, "
-          "Trade Active incassa 1 ticket, pareggio +1 $ (se rifiutato +0,5 $), protezione 1/4-1/2-3/4, "
+          "Trade Active incassa 1 ticket, pareggio +1 $ (se rifiutato +0,5 $), protezione a 3/4, "
           "SL a più di 20 $ dal segnale scartato, segnale completo come messaggio nuovo unito al rapido\n")
 
     totals = {n: {"days": {}, "wins": [], "losses": [], "stops": 0, "signals": 0} for n in names}

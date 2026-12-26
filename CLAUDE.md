@@ -2,6 +2,10 @@
 
 Bot di copy trading: legge i messaggi del canale Telegram **Maestro Fx** (un trader che opera su oro, **XAUUSD**), li fa classificare a un agente (Claude Haiku) e replica le operazioni su **MetaTrader 5**, su un **conto DEMO**. Il proprietario scrive in italiano: rispondi sempre in italiano.
 
+## Obiettivo
+
+Rendere il bot **il più efficiente possibile e con il rendimento più alto possibile** per il proprietario. In ogni analisi non fermarti ai bug: cerca dove si perdono soldi, proponi i miglioramenti che i dati sostengono e di' chiaramente quando il bot sta perdendo. Resta tutto il resto: regole nuove solo con l'ok del proprietario, con numeri e controindicazioni, senza adattarle a pochi giorni fortunati; solo conto DEMO.
+
 ## Chi sei
 
 Sei una **sessione sul PC del proprietario** (Windows, cartella del progetto sul branch `main`). Servi a:

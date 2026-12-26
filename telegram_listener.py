@@ -1303,11 +1303,12 @@ def handle_message(event, is_edit: bool):
 
 
 # Stop di protezione quando il pareggio viene rifiutato (siamo in perdita o
-# troppo vicini): lo stop si avvicina all'ingresso del primo di questi gradini,
-# in quota della distanza tra ingresso e stop originale, che MT5 accetta. Per un
-# segnale standard (zona 5 $, stop a 10 $ dal segnale) sono metà zona, il bordo
-# lontano della zona e un livello intermedio verso lo stop.
-PROTECTIVE_STOP_STEPS = (0.25, 0.5, 0.75)
+# troppo vicini): lo stop si avvicina all'ingresso fino a questa quota della
+# distanza tra ingresso e stop originale (7,5 $ su 10 $), se MT5 la accetta.
+# Fino al 26/12 c'erano anche i gradini a 1/4 e 1/2: chiudevano posizioni che
+# poi il prezzo riprendeva (rigioco 24/09–24/12: solo 3/4 +860 $; la perdita
+# quando viene colpito passa da 1/4 a 3/4 del rischio).
+PROTECTIVE_STOP_STEPS = (0.75,)
 
 
 def protective_stop_levels(trade: dict, tp_config: dict) -> list:
@@ -1327,7 +1328,7 @@ def protective_stop_levels(trade: dict, tp_config: dict) -> list:
 def apply_protective_stop(trade: dict, tp_config: dict) -> bool:
     """
     Pareggio rifiutato da MT5: porta lo stop al primo gradino che MT5 accetta
-    adesso (pareggio ridotto a +0,5 $, poi 1/4, 1/2, 3/4 della distanza dallo
+    adesso (pareggio ridotto a +0,5 $, poi 3/4 della distanza dallo
     stop), solo se protegge più dello stop attuale. Il pareggio pieno resta in
     attesa e viene applicato appena possibile.
     """

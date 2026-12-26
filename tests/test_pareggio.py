@@ -2,9 +2,9 @@
 Pareggio e Trade Active.
 
 Regole (doc/DECISIONI.md): pareggio a ingresso ±1 $; se MT5 lo rifiuta, prima
-il pareggio ridotto a ±0,5 $, poi lo stop di protezione a 1/4, 1/2, 3/4 della
-distanza ingresso–stop; ogni 30 s si riprova il pareggio pieno e si sale di
-gradino, mai si peggiora. Trade Active: incassa il ticket entrato peggio (a
+il pareggio ridotto a ±0,5 $, poi lo stop di protezione a 3/4 della
+distanza ingresso–stop; ogni 30 s si riprova il pareggio pieno e il pareggio
+ridotto, mai si peggiora. Trade Active: incassa il ticket entrato peggio (a
 parità entro 0,50 $ il TP1), ne lascia sempre almeno uno, mai in perdita.
 Il broker finto rifiuta gli stop a meno di 0,50 $ dal prezzo, come quello vero.
 """
@@ -47,14 +47,14 @@ check(not ticket(6, "e1").get("be_pending") and ticket(6, "e1").get("be_active")
 check("pareggio ridotto" in racconto(), "racconto: riga \"pareggio ridotto\"")
 pulisci()
 
-scenario("Prezzo quasi all'ingresso: protezione 1/4, poi pareggio ridotto, poi pieno; mai peggiorato")
+scenario("Prezzo quasi all'ingresso: protezione 3/4, poi pareggio ridotto, poi pieno; mai peggiorato")
 broker.reset(price=4185.0)
 segnale(8, "BUY", 4186, 4181, 4186, 4176, [4196, 4206])
 broker.move_price(4185.4)
 trade_active(9, reply_to=8)
 check(posizione(8, "e1") is None, "e1 incassato (in guadagno di 0,20 $)")
 e2 = posizione(8, "e2")
-check(e2 and vicino(e2.sl, 4182.90), "e2: stop di protezione a 1/4 (4182,90)", e2 and e2.sl)
+check(e2 and vicino(e2.sl, 4178.30), "e2: stop di protezione a 3/4 (4178,30)", e2 and e2.sl)
 broker.move_price(4186.3)
 controllo_periodico()
 check(vicino(e2.sl, 4185.70), "prezzo su di 1,10 $: pareggio ridotto 4185,70", e2.sl)
@@ -84,7 +84,7 @@ segnale(12, "BUY", 4186, 4181, 4186, 4176, [4196, 4206])
 broker.move_price(4184.5)
 trade_active(13, reply_to=12)
 check(posizione(12, "e1") is not None and posizione(12, "e2") is not None, "nessun ticket chiuso in perdita")
-check(all(vicino(posizione(12, k).sl, 4182.90) for k in ("e1", "e2")), "stop di protezione a 1/4 su tutti e due",
+check(all(vicino(posizione(12, k).sl, 4178.30) for k in ("e1", "e2")), "stop di protezione a 3/4 su tutti e due",
       [posizione(12, k).sl for k in ("e1", "e2")])
 pulisci()
 
