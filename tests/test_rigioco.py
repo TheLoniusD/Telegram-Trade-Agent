@@ -222,4 +222,32 @@ signal = prezzi.extract_signals(diario(SEGNALE, CONDIZIONATO))[0]
 check("CUT" not in [kind for _, kind, _ in signal["events"]], "nessun comando di cut loss",
       [kind for _, kind, _ in signal["events"]])
 
+# Fascia oraria senza nuovi ingressi (26/12): conta l'ora italiana del messaggio.
+# Il banco spegne la fascia del bot; il rigioco usa la funzione vera.
+prezzi.in_no_entry_hours = fascia_vera
+prezzi_tick = [(1, 4128.2), (1200, 4117.0), (2400, 4107.0)]
+
+
+def segnale_alle(ora_utc):
+    """Il SELL 4128 scritto il 28/12 alle ora_utc (ora italiana = UTC+1), con prezzi che vanno ai due TP."""
+    t0 = datetime(2026, 12, 28, ora_utc, 30, tzinfo=timezone.utc).timestamp()
+    events = [dict(e, _t=e["_t"] - T0 + t0) for e in diario(SEGNALE)]
+    return prezzi.extract_signals(events)[0], [(t0 + s, 0, p, p, p, p, SPREAD) for s, p in prezzi_tick]
+
+
+def risultato(ora_utc, strategia):
+    segnale, punti = segnale_alle(ora_utc)
+    rules = dict(prezzi.BASE_RULES, **prezzi.STRATEGIES[strategia][1])
+    return prezzi.simulate_signal(segnale, punti, rules, risk=140.0, hours=8)
+
+
+scenario("Fascia 03–06: segnale delle 04:30 non aperto con le regole attuali, aperto con la variante di prima")
+check(prezzi.BASE_RULES["no_entry"] == order_manager.NO_ENTRY_HOURS, "stessa fascia del bot")
+esito = risultato(3, "attuale")
+check(not esito["started"] and esito["result"] == 0, "non aperto", esito)
+esito = risultato(3, "ingressi anche 03-06 (fino al 26/12)")
+check(esito["started"] and esito["result"] > 100, "variante di prima: ai due TP", round(esito["result"], 1))
+esito = risultato(6, "attuale")
+check(esito["started"] and esito["result"] > 100, "segnale delle 07:30 aperto come sempre", round(esito["result"], 1))
+
 fine()

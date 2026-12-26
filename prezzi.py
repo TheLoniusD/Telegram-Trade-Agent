@@ -45,7 +45,7 @@ load_dotenv()
 
 from logger_config import LOG_DIR, to_local
 from verifica_be import POINT, SYMBOL, download_bars, load_events
-from order_manager import cut_loss_now
+from order_manager import cut_loss_now, in_no_entry_hours
 
 PIPS_PER_DOLLAR = 10  # oro: 1 $ = 10 pips, come li conta il trader
 
@@ -366,6 +366,7 @@ BASE_RULES = dict(
     entry_at_message=False,    # segnale rapido eseguito all'arrivo del messaggio, senza aspettare l'agente
     cut_loss=True,             # "cut lose … now" chiude l'operazione in perdita (dal 24/11)
     merge_full=True,           # segnale completo come messaggio nuovo: completa il rapido (dal 26/12)
+    no_entry=(3, 6),           # nessun nuovo ingresso in questa fascia, ora italiana (dal 26/12)
 )
 
 # nome: (sigla per il dettaglio, regole diverse da quelle attuali)
@@ -397,6 +398,8 @@ STRATEGIES = {
     "senza cut loss (fino al 24/11)": ("no cut", dict(cut_loss=False)),
     # 21–24/12: segnale completo come messaggio nuovo, aperto come seconda operazione
     "segnale completo separato (fino al 26/12)": ("doppio", dict(merge_full=False)),
+    # 26/12: i 107 segnali tra le 03:00 e le 06:00 perdono in tutti e quattro i mesi
+    "ingressi anche 03-06 (fino al 26/12)": ("notte", dict(no_entry=None)),
 }
 
 
@@ -726,6 +729,10 @@ def simulate_signal(signal: dict, points: list, rules: dict, risk: float, hours:
     su una candela al prezzo di chiusura. Ritorna il risultato e i ticket.
     """
     buy = signal["buy"]
+    # Fascia oraria senza nuovi ingressi: conta l'ora del messaggio, come nel bot
+    if in_no_entry_hours(signal.get("t_msg") or signal["t"], rules["no_entry"]):
+        return {"result": 0.0, "started": False, "full_stop": False, "tickets": {},
+                "ticked_events": 0, "events": len(signal["events"])}
     end = signal["t"] + hours * 3600
     # Ingresso quando il bot ha la classificazione; con entry_at_message il segnale
     # rapido ("Gold sell 4121") all'arrivo del messaggio, con gli stessi livelli
@@ -1025,7 +1032,8 @@ def main_rigioco(argv: list) -> None:
           f"vita massima {args.ore:g} ore · orologio del broker {describe_offsets(offsets)}")
     print("Regole attuali: 2 ticket (1% ciascuno), ingresso al bordo della zona, TP provvisori 10/20 $, "
           "Trade Active incassa 1 ticket, pareggio +1 $ (se rifiutato +0,5 $), protezione a 3/4, "
-          "SL a più di 20 $ dal segnale scartato, segnale completo come messaggio nuovo unito al rapido\n")
+          "SL a più di 20 $ dal segnale scartato, segnale completo come messaggio nuovo unito al rapido, "
+          "nessun nuovo ingresso tra le 03:00 e le 06:00\n")
 
     totals = {n: {"days": {}, "wins": [], "losses": [], "stops": 0, "signals": 0} for n in names}
     real, tick_stats = {}, {}

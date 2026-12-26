@@ -24,6 +24,7 @@ Tipi di evento principali:
   DECISION                   esito dell'Order Manager (OPEN/UPDATE/CLOSE/IGNORE)
   RISK_CALC                  calcolo dei lotti (rischio, tetto sul margine, totale)
   RISK_REJECTED              segnale scartato dal Risk Manager
+  ENTRY_BLOCKED              segnale non aperto: fascia oraria senza nuovi ingressi
   MT5_ORDER                  ogni richiesta inviata a MT5 con il suo esito
   ENTRY_PENDING              ordine limite nella zona del trader in attesa di esecuzione
   PENDING_FILLED             ordine limite eseguito (prezzo e volume reali)

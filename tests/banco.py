@@ -78,6 +78,12 @@ import risk_manager  # noqa: E402
 import narrative  # noqa: E402
 
 L.is_market_time_open = lambda: (True, "")
+# Fascia oraria senza nuovi ingressi: spenta nel banco, altrimenti l'esito dei test
+# dipenderebbe dall'ora in cui si lanciano. La prova test_fascia_oraria.py, che ha
+# anche la funzione vera (fascia_vera).
+import order_manager  # noqa: E402
+fascia_vera = getattr(order_manager, "in_no_entry_hours", None)
+order_manager.in_no_entry_hours = lambda *a, **k: False
 _next_classification = {}
 L.agent_classify_telegram_message = lambda *a, **k: _next_classification["value"]
 
@@ -111,21 +117,24 @@ def classe(intent, direction=None, entry_min=None, entry_max=None, stop_loss=Non
 
 
 class _Event:
-    def __init__(self, msg_id, text, reply_to=None):
+    def __init__(self, msg_id, text, reply_to=None, date=None):
         self.id = msg_id
         self.raw_text = text
         self.sender_id = -100
         self.reply_to_msg_id = reply_to
         self.media = None
         self.forward = None
-        self.date = datetime.now(timezone.utc)
+        self.date = date or datetime.now(timezone.utc)   # invio originale, anche per una modifica
         self.edit_date = datetime.now(timezone.utc)
 
 
-def invia(msg_id, text, classification, edit=False, reply_to=None):
-    """Il trader scrive (o modifica, edit=True) un messaggio; l'agente lo classifica così."""
+def invia(msg_id, text, classification, edit=False, reply_to=None, date=None):
+    """
+    Il trader scrive (o modifica, edit=True) un messaggio; l'agente lo classifica così.
+    date = invio originale del messaggio (default: adesso).
+    """
     _next_classification["value"] = classification
-    asyncio.run(L.process_message(_Event(msg_id, text, reply_to), edit))
+    asyncio.run(L.process_message(_Event(msg_id, text, reply_to, date), edit))
 
 
 def media(msg_id, kind="gif", media_id=777, edit=False):
@@ -199,6 +208,7 @@ def pulisci():
     broker.positions.clear()
     broker.orders.clear()
     L.manager.active_trades.clear()
+    L.manager.skipped_signals.clear()
     L.manager.save_state_to_file()
 
 

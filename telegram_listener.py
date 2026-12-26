@@ -1081,7 +1081,8 @@ def handle_message(event, is_edit: bool):
         ai_output = dict(ai_output, intent="CLOSE_SIGNAL", is_actionable=True, data=data)
 
     # 2. Passaggio all'Order Manager (il tuo file separato)
-    manager_result = manager.handle_agent_output(msg_id, reply_to, ai_output, is_edit=is_edit, in_loss=trade_in_loss)
+    manager_result = manager.handle_agent_output(msg_id, reply_to, ai_output, is_edit=is_edit, in_loss=trade_in_loss,
+                                                 signal_time=timestamp)
     if manager_result and manager_result.get("sl_ignored"):
         # SL scritto male dal trader (vedi MAX_SL_DISTANCE in order_manager.py)
         logger.warning(f"⚠️ SL {manager_result['sl_ignored']['stop_loss']} a {manager_result['sl_ignored']['distance']} $ "
@@ -1089,6 +1090,8 @@ def handle_message(event, is_edit: bool):
         journal.record("SL_IGNORED", **manager_result["sl_ignored"])
     if manager_result and manager_result.get("completes"):
         journal.record("SIGNAL_COMPLETED", trade_msg_id=manager_result["completes"])
+    if manager_result and manager_result.get("blocked"):
+        journal.record("ENTRY_BLOCKED", **manager_result["blocked"])
     if manager_result:
         journal.record("DECISION", action=manager_result.get("action"), reason=manager_result.get("reason"))
     else:
