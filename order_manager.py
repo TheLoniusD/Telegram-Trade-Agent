@@ -59,6 +59,17 @@ REENTRY_PARENT_MAX_AGE_SECONDS = 3600
 # -138 $ del segnale e -144 $ del re-entry, stop preso anche dal trader).
 REENTRY_CAPTION_SECONDS = int(os.getenv("REENTRY_CAPTION_SECONDS", "300"))
 
+# Segnale completo mandato come messaggio NUOVO dopo quello rapido: fino al
+# 18/12 il trader modificava "Gold sell now @3670" aggiungendo zona, SL e TP,
+# dal 21/12 manda un secondo messaggio. Letto come segnale nuovo apriva una
+# seconda operazione (36 in 4 giorni) e i "Trade Active", che rispondono al
+# secondo messaggio, non raggiungevano la prima. Entro questo tempo, con la
+# stessa direzione e un prezzo quasi uguale (il 21/12 alle 14:14 "3646" e
+# poi "Sell @ 3647"), completa il rapido. Stessa regola nel
+# rigioco (prezzi.py).
+COMPLETION_SECONDS = int(os.getenv("COMPLETION_SECONDS", "300"))
+COMPLETION_PRICE_TOLERANCE = 2.0
+
 # Ticket aperti per ogni segnale, alternati sui TP del trader: e1 sul TP1, e2
 # sul TP2 (con 4 ticket anche e3/e4 più dentro la zona, vedi
 # RiskManager._entry_levels). Dal 06/10 sono 2, con tutto il rischio: nel
@@ -127,6 +138,10 @@ class OrderManager:
         self.storage_path = storage_path
         self.archive_dir = archive_dir
         self.missing_stops = []
+        # Messaggi "segnale completo" che hanno completato (o ritrovato già
+        # chiuso) un segnale rapido: non apriranno mai un'operazione
+        self.completed_msgs = []
+
         # Carica automaticamente lo stato esistente all'avvio
         self.load_state_from_file()
 
@@ -176,7 +191,8 @@ class OrderManager:
         target_path = filepath or self.storage_path
         state_payload = {
             "latest_msg_id": self.latest_msg_id,
-            "active_trades": self.active_trades
+            "active_trades": self.active_trades,
+            "completed_msgs": self.completed_msgs[-200:],
         }
 
         with open(target_path, "w", encoding="utf-8") as f:
@@ -200,6 +216,7 @@ class OrderManager:
                 # I JSON convertono le chiavi int in stringhe, le ri-convertiamo in int per msg_id
                 self.active_trades = {int(k): v for k, v in data.get("active_trades", {}).items()}
                 self.latest_msg_id = data.get("latest_msg_id")
+                self.completed_msgs = data.get("completed_msgs", [])
                 
             logger.info(f"📂 Stato memoria caricato da: {target_path} ({len(self.active_trades)} trade attivi)")
             return True
@@ -370,10 +387,44 @@ class OrderManager:
 
     def _was_closed(self, msg_id: int) -> bool:
         """True se il segnale di questo messaggio è già stato aperto e poi chiuso."""
+        if msg_id in self.completed_msgs:
+            return True
         trade = self.active_trades.get(msg_id)
         if trade:
             return trade.get("status") == "CLOSED"
         return any(t.get("msg_id") == msg_id and t.get("status") == "CLOSED" for t in self._recent_archive())
+
+
+    def _linked_trade(self, msg_id: int) -> Optional[dict]:
+        """Operazione viva completata dal messaggio msg_id (vedi COMPLETION_SECONDS)."""
+        return next((t for t in self.active_trades.values() if msg_id in t.get("linked_msg_ids", [])), None)
+
+
+    def _quick_signal_for(self, data: dict) -> Optional[dict]:
+        """
+        Il segnale rapido che un segnale completo arrivato come messaggio nuovo
+        sta completando: stessa direzione e prezzo quasi uguale, scritto da poco e
+        ancora senza SL e TP del trader. Anche già chiuso (stop o TP nel
+        frattempo): in quel caso non va riaperto.
+        """
+        if data.get("entry_min") is None or not (data.get("stop_loss") is not None or data.get("take_profit")):
+            return None
+        direction = data.get("direction")
+        price = signal_price(direction, data.get("entry_min"), data.get("entry_max"))
+        now = time.time()
+
+        def matches(trade):
+            if not trade.get("quick") or first_ticket(trade).get("direction") != direction:
+                return False
+            quick_price = signal_price(direction, trade.get("entry_min"), trade.get("entry_max"))
+            return (quick_price is not None and abs(quick_price - price) <= COMPLETION_PRICE_TOLERANCE
+                    and now - (trade.get("created_at") or 0) <= COMPLETION_SECONDS)
+
+        found = [t for t in self.active_trades.values()
+                 if t.get("status") in CLOSABLE_STATUSES + (WAITING_MT5,) and matches(t)]
+        if not found:
+            found = [t for t in self._recent_archive() if t.get("status") == "CLOSED" and matches(t)]
+        return max(found, key=lambda t: t.get("created_at") or 0) if found else None
 
 
     def _get_trades_by_group(self, target_msg_id: int) -> list[dict]:
@@ -458,6 +509,9 @@ class OrderManager:
                 continue
             if ref in self.active_trades:
                 return ref
+            linked = self._linked_trade(ref)
+            if linked:
+                return linked["msg_id"]
             # Il segnale padre è già chiuso e archiviato ma un suo re-entry è
             # ancora aperto: "Trade Active", "HIT TP" ecc. rispondono sempre al
             # messaggio classico, e valgono per tutta la sua catena.
@@ -540,6 +594,28 @@ class OrderManager:
                 and not details.get("move_sl_to_be")):
             intent = "CLOSE_SIGNAL"
     
+        # Segnale completo arrivato come messaggio nuovo (vedi COMPLETION_SECONDS):
+        # aggiorna il segnale rapido invece di aprire una seconda operazione.
+        completes = None
+        if intent == "NEW_SIGNAL" and msg_id not in self.active_trades:
+            quick = self._linked_trade(msg_id)
+            if quick is None and msg_id not in self.completed_msgs:
+                quick = self._quick_signal_for(data)
+            if quick is not None and quick.get("status") != "CLOSED":
+                quick["quick"] = False
+                if msg_id not in quick.setdefault("linked_msg_ids", []):
+                    quick["linked_msg_ids"].append(msg_id)
+                    self.completed_msgs.append(msg_id)
+                completes = quick["msg_id"]
+                intent, reply_to = "UPDATE_SIGNAL", completes
+                self.save_state_to_file()
+            elif quick is not None or msg_id in self.completed_msgs:
+                if msg_id not in self.completed_msgs:
+                    self.completed_msgs.append(msg_id)
+                    self.save_state_to_file()
+                return {"action": "IGNORE", "reason": "segnale completo di un segnale rapido già chiuso: "
+                                                      "nessuna nuova posizione"}
+
         # 1. NUOVO SEGNALE (Lo salviamo SEMPRE per tracciare futuri edit o reply)
         if intent == "NEW_SIGNAL":
             # Guardia: se per questo msg_id esiste già un'operazione a mercato
@@ -655,6 +731,9 @@ class OrderManager:
                 "entry_max": entry_max,
                 "signal_stop_loss": stop_loss,
                 "reentry": is_reentry,
+                # Segnale rapido ("Gold buy 4186") ancora senza SL e TP del trader
+                "quick": bool(entry_min is not None and data.get("stop_loss") is None
+                              and not data.get("take_profit") and not is_reentry),
                 "status": "ACTIVE",
                 "created_at": time.time(),
                 "tickets": tickets
@@ -704,7 +783,8 @@ class OrderManager:
                 return {"action": "IGNORE", "reason": "Nessun trade attivo trovato per l'aggiornamento."}
 
             if self.active_trades[target_msg_id].get("status") == WAITING_MT5:
-                return self._update_waiting(self.active_trades[target_msg_id], data, command)
+                return dict(self._update_waiting(self.active_trades[target_msg_id], data, command),
+                            completes=completes)
 
             # 2. Recuperiamo l'intera catena legata al trade trovato (originale + re-entry)
             trades_to_update = self._get_trades_by_group(target_msg_id)
@@ -807,6 +887,7 @@ class OrderManager:
                 logger.debug(f"🔄 [UPDATE_SIGNAL] Applicati aggiornamenti a {len(updated_trades)} posizioni, {len(be_candidates)} candidati a BE.")
                 return {
                     "action": "UPDATE",
+                    "completes": completes,
                     "trades": trades_to_update,
                     "be_candidates": be_candidates,
                     "sl_tp_changed": bool(new_sl is not None or (new_tp_list and isinstance(new_tp_list, list))),

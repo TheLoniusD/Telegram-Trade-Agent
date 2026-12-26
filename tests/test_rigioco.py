@@ -71,6 +71,18 @@ check(reasons == ["protezione", "protezione"], "e1 ed e2 chiusi dallo stop di pr
 check(vicino(esito["result"], -35.0, 0.5), "risultato −35 $ (1/4 del rischio), non i due TP",
       round(esito["result"], 2))
 
+scenario("Segnale completo come messaggio nuovo (dal 21/12): un solo segnale, le risposte valgono per lui")
+RAPIDO = (10, 0, "Gold sell now @4128", "NEW_SIGNAL", None, dati(entry_min=4128.0))
+COMPLETO = (11, 60) + SEGNALE[2:]
+IN_RISPOSTA = (12, 2400, "Gold running 75pips now, close half and BE your entry", "UPDATE_SIGNAL", 11,
+               dati(running_pips=[75.0], move_sl_to_be=True, close_percentage=50.0))
+signals = prezzi.extract_signals(diario(RAPIDO, COMPLETO, IN_RISPOSTA))
+check(len(signals) == 1, "un segnale", len(signals))
+check(prezzi.levels_at(signals[0], T0 + 100)["sl"] == 4138.0, "con lo SL del messaggio completo")
+check([kind for _, kind, _ in signals[0]["events"]] == ["HALF", "BE"], "comandi collegati al segnale")
+check(len(prezzi.extract_signals(diario(RAPIDO, COMPLETO), merge_full=False)) == 2,
+      "variante \"doppio\": due segnali, come il bot fino al 26/12")
+
 # Varianti del 20/10 per il pareggio colpito subito dopo il Trade Active (19–20/10):
 # SELL a 4.128,20; Trade Active a 4.126,00 (e1 incassato), il prezzo torna a 4.128
 # (colpisce il pareggio a 4.127,20) e poi scende fino a 4.105 (TP2 4.108).

@@ -238,6 +238,10 @@ class Narrator:
     def on_cut_loss(self, e):
         self.say("✂️ Cut loss del trader: chiusura totale dell'operazione, se in perdita")
 
+    def on_signal_completed(self, e):
+        self.say(f"🔗 {self.label_from_message(e.get('trade_msg_id'))}il messaggio completa il segnale rapido: "
+                 f"nessuna nuova posizione")
+
     def on_decision(self, e):
         if e.get("action") == "IGNORE":
             self.say(f"   ↳ nessuna azione: {e.get('reason')}")
@@ -601,12 +605,16 @@ def build_sheets(day: str) -> str:
         elif kind == "CLASSIFIED":
             if e.get("msg_id") in waiting:
                 messages.setdefault(e.get("msg_id"), []).append(waiting.pop(e.get("msg_id")))
+        elif kind == "SIGNAL_COMPLETED":
+            for trade in trades.values():
+                if trade["first"].get("trade_msg_id") == e.get("trade_msg_id"):
+                    trade["linked"].add(e.get("msg_id"))
         elif kind == "TRADE_STATUS":
             tid = e["ticket_id"]
             if tid not in trades:
                 if not e["ts"].startswith(day):
                     continue
-                trades[tid] = {"first": e, "msgs": set(), "closes": {}, "cancels": {}, "be": [], "protect": [], "fills": {}}
+                trades[tid] = {"first": e, "msgs": set(), "linked": set(), "closes": {}, "cancels": {}, "be": [], "protect": [], "fills": {}}
                 order.append(tid)
             trades[tid]["last"] = e
             trades[tid]["msgs"].add(e.get("msg_id"))
@@ -677,7 +685,8 @@ def build_sheets(day: str) -> str:
 
         related = []
         for msg_id, versions in messages.items():
-            linked = msg_id == root or msg_id in trade["msgs"] or any(v.get("reply_to") == root for v in versions)
+            linked = msg_id == root or msg_id in trade["msgs"] or msg_id in trade["linked"] \
+                or any(v.get("reply_to") in {root} | trade["linked"] for v in versions)
             if not linked:
                 continue
             for v in versions:
@@ -712,7 +721,7 @@ def build_sheets(day: str) -> str:
                 outcome = f"{how} {hhmm(close['ts'])} {money(close.get('profit')):>12}"
             elif cancel:
                 outcome = short_reason(cancel.get("reason"))
-            elif t.get("pending"):
+            elif t.get("pending") and key not in trade["fills"]:
                 outcome = "in attesa"
             else:
                 outcome = "aperto"
