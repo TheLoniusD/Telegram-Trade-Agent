@@ -222,6 +222,53 @@ signal = prezzi.extract_signals(diario(SEGNALE, CONDIZIONATO))[0]
 check("CUT" not in [kind for _, kind, _ in signal["events"]], "nessun comando di cut loss",
       [kind for _, kind, _ in signal["events"]])
 
+# 02/11: "Gold buy 3898" con il prezzo a 3.900,50, poi la modifica con la zona scritta male
+# ("Buy @ 3898 - 3993" invece di 3893). Il bot lascia l'ordine limite a 3.898 (una modifica
+# cambia solo SL e TP), mai eseguito. Il rigioco fino al 26/12 lo spostava al bordo nuovo, 3.993,
+# e lo dava per eseguito a quel prezzo: -1.120 $ inesistenti.
+BUY_3898 = (31, 0, "Gold buy 3898", "NEW_SIGNAL", None, dati(direction="BUY", entry_min=3898.0))
+ZONA_SBAGLIATA = (31, 64, "GOLD BUY NOW\n\nBuy @ 3898 - 3993\n\nSL🔴3888\nTP✅3908\nTP✅3918", "UPDATE_SIGNAL", None,
+                  dati(direction="BUY", entry_min=3898.0, entry_max=3993.0, stop_loss=3888.0,
+                       take_profit=[3908.0, 3918.0]))
+prezzi_tick = [(1, 3900.5), (60, 3901.0), (70, 3902.0), (600, 3907.0), (1200, 3909.0)]
+points = [(T0 + s, 0, p, p, p, p, SPREAD) for s, p in prezzi_tick]
+signal = prezzi.extract_signals(diario(BUY_3898, ZONA_SBAGLIATA))[0]
+
+scenario("Zona scritta male nella modifica (02/11 \"3898 - 3993\"): l'ordine in attesa resta a 3.898, mai eseguito")
+esito = prezzi.simulate_signal(signal, points, dict(prezzi.BASE_RULES), risk=140.0, hours=8)
+stati = {key: (x["state"], x["price"]) for key, x in esito["tickets"].items()}
+check(stati == {"e1": ("pending", 3898.0), "e2": ("pending", 3898.0)} and esito["result"] == 0,
+      "e1 ed e2 limite a 3.898, risultato 0", (stati, round(esito["result"], 1)))
+
+scenario("Se il prezzo torna a 3.898 l'ordine entra lì, con SL e TP del trader")
+prezzi_tick = [(1, 3900.5), (70, 3902.0), (600, 3897.5), (1200, 3908.5), (1800, 3918.5)]
+points = [(T0 + s, 0, p, p, p, p, SPREAD) for s, p in prezzi_tick]
+esito = prezzi.simulate_signal(signal, points, dict(prezzi.BASE_RULES), risk=140.0, hours=8)
+check(all(x["entry"] == 3898.0 and x["orig_sl"] == 3888.0 and x["reason"] == "TP" for x in esito["tickets"].values()),
+      "ingresso 3.898, SL 3.888, ai due TP", {k: (x["entry"], x["orig_sl"], x["reason"]) for k, x in esito["tickets"].items()})
+check(vicino(esito["result"], 210.0, 0.5), "risultato +210 $ (70 + 140)", round(esito["result"], 1))
+
+# Bordo corretto di 2 $ nella modifica (22/10 SELL 4064, poi "Sell @ 4066 - 4071"): anche qui
+# il bot lascia l'ordine dov'era; si controlla che bot e rigioco facciano la stessa cosa.
+broker.reset(price=4062.0)
+invia(41, "Gold sell 4064", classe("NEW_SIGNAL", direction="SELL", entry_min=4064.0))
+invia(41, "GOLD SELL NOW · Sell @ 4066 - 4071 · SL🔴4076 · TP✅4056 · TP✅4046",
+      classe("UPDATE_SIGNAL", direction="SELL", entry_min=4066.0, entry_max=4071.0, stop_loss=4076.0,
+             take_profit=[4056.0, 4046.0]), edit=True)
+SELL_4064 = (41, 0, "Gold sell 4064", "NEW_SIGNAL", None, dati(entry_min=4064.0))
+BORDO_4066 = (41, 60, "GOLD SELL NOW\n\nSell @ 4066 - 4071", "UPDATE_SIGNAL", None,
+              dati(entry_min=4066.0, entry_max=4071.0, stop_loss=4076.0, take_profit=[4056.0, 4046.0]))
+signal = prezzi.extract_signals(diario(SELL_4064, BORDO_4066))[0]
+points = [(T0 + s, 0, 4062.0, 4062.0, 4062.0, 4062.0, SPREAD) for s in (1, 60, 120)]
+
+scenario("Bordo spostato di 2 $ dalla modifica (22/10): bot e rigioco lasciano l'ordine a 4.064, con SL e TP nuovi")
+bot = sorted((o.price_open, o.sl, o.tp) for o in broker.orders.values())
+esito = prezzi.simulate_signal(signal, points, dict(prezzi.BASE_RULES), risk=140.0, hours=8)
+rig = sorted((x["price"], x["sl"], x["tp"]) for x in esito["tickets"].values())
+check(bot == [(4064.0, 4076.0, 4046.0), (4064.0, 4076.0, 4056.0)], "bot: limite 4.064, SL 4.076, TP 4.056 / 4.046", bot)
+check(rig == bot, "rigioco: uguale al bot", rig)
+pulisci()
+
 # Fascia oraria senza nuovi ingressi (26/12): conta l'ora italiana del messaggio.
 # Il banco spegne la fascia del bot; il rigioco usa la funzione vera.
 prezzi.in_no_entry_hours = fascia_vera

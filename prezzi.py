@@ -867,18 +867,17 @@ def simulate_signal(signal: dict, points: list, rules: dict, risk: float, hours:
             started = True
             applied = sum(1 for vt, _ in signal["versions"] if vt <= max(t, signal["t"]))
 
-        # Modifiche del trader arrivate dopo l'ingresso (fase completa, correzioni)
+        # Modifiche del trader arrivate dopo l'ingresso (fase completa, correzioni):
+        # cambiano solo SL e TP. Come nel bot, un ordine limite già inserito resta al
+        # suo prezzo anche se cambia la zona (fino al 26/12 il rigioco lo spostava al
+        # bordo nuovo: 02/11 "Buy @ 3898 - 3993", eseguito a 3.993, -1.120 $ inesistenti).
         while applied < len(signal["versions"]) and signal["versions"][applied][0] <= t:
             applied += 1
             levels = levels_at(signal, t, rules["max_sl"])
-            zone = _zone(levels, buy)
-            plan = _plan_levels(zone, buy, rules["deep"] if rules["tickets"] == 4 else 0) if zone else {}
             tps = take_profits(levels)
             for key, ticket in tickets.items():
                 if ticket["state"] not in ("open", "pending"):
                     continue
-                if ticket["state"] == "pending" and key in plan:
-                    ticket["price"] = ticket["entry"] = plan[key]
                 new_sl = trader_sl(levels, ticket["entry"])
                 if new_sl is not None and not ticket["be"]:
                     ticket["sl"] = ticket["orig_sl"] = new_sl
