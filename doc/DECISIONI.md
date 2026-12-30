@@ -8,6 +8,8 @@ Documento di riferimento per non perdere il filo: **come si comporta il bot oggi
 
 Prima di proporre una modifica si controlla qui che non contraddica una scelta già fatta, o che, se la cambia, lo faccia consapevolmente.
 
+Il periodo di test in corso (versione in prova, durata, giorni validi, cosa controllare) è in [PERIODO_DI_TEST.md](PERIODO_DI_TEST.md).
+
 ---
 
 ## Regole in vigore (aggiornato al 26/12/2026)
